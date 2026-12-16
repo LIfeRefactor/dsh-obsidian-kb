@@ -60,6 +60,8 @@ v0.3 另提供 obsidian_kb_status 和 obsidian_kb_configure。host.js 通过 san
 
 recall.js 在 agent/pre-step 处理用户提问及后续执行步。每个 Session 使用独立 WeakMap 条目，记录当前任务的关键词、项目、基线和已提供的笔记版本。比较摘要与路径，过滤其他项目、候选、归档和重复编号。知识变更以来源 obsidian-kb-recall 加入参考消息。没有新问题时读取 SQLite 变更标记，并在步骤间隔足够时重查外部编辑。
 
+自动召回默认只扫描 `knowledgeFolder`；`recallScope: 'vault'` 时扫描整个 vault，但仍只允许写入 knowledgeFolder，并继续排除 candidate/archived、`recall: false`、项目不匹配、敏感词命中和重复编号的笔记。
+
 history.js 基于 Vault 真实路径选择 SQLite 文件。BEGIN IMMEDIATE 串行化检查、记录旧内容和发布 Markdown，提交时变更随机标记。写入失败回滚 SQLite。Markdown 发布与 SQLite 提交并非跨存储原子事务，极端情况以文件为准。obsidian_kb_history 仅供显式读取，不参与召回。
 
 ## 边界与后续方向

@@ -54,6 +54,21 @@ test('only eligible notes within the knowledge folder are recalled; limits and o
   }
 });
 
+test('recallScope=vault extends recall to notes outside the knowledge folder without relaxing eligibility', t => {
+  const { cfg } = fixture(t);
+  const outsideDir = path.join(cfg.vaultPath, '参考资料');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, '外部规则.md'), '---\nstatus: verified\n---\n外部目录的唯一兼容规则');
+  fs.writeFileSync(path.join(outsideDir, '外部候选.md'), '---\nstatus: candidate\n---\n不应被自动召回');
+  fs.writeFileSync(path.join(outsideDir, '外部排除.md'), '---\nrecall: false\n---\n也不应被自动召回');
+  const folderCfg = { ...cfg, recallScope: 'folder' };
+  const vaultCfg = { ...cfg, recallScope: 'vault' };
+  assert.equal(recall(folderCfg, '外部目录的唯一兼容规则'), '');
+  assert.match(recall(vaultCfg, '外部目录的唯一兼容规则'), /外部目录的唯一兼容规则/);
+  assert.doesNotMatch(recall(vaultCfg, '不应被自动召回'), /不应被自动召回/);
+  assert.doesNotMatch(recall(vaultCfg, '也不应被自动召回'), /也不应被自动召回/);
+});
+
 test('virtual categories need no frontmatter and long notes return relevant passages', t => {
   const { cfg, add } = fixture(t);
   for (const [title, kind] of [['个人偏好', '个人偏好'], ['重试规则', '规则与决策'],

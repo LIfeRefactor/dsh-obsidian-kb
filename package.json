@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-obsidian-kb",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "Obsidian vault knowledge base for DeepSeek Harness: Markdown notes with YAML frontmatter, full-text search, safe updates, and project-aware recall, cross-session updates local version history and optional turn-based capture.",
   "type": "module",

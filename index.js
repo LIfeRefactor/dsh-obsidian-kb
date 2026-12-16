@@ -41,6 +41,7 @@ export const Config = z.object({
   searchScope: z.string().default('vault'),
   autoCapture: z.string().default('off'),
   autoRecall: z.boolean().default(true),
+  recallScope: z.string().default('folder'),
   indexLimit: z.number().default(3),
   indexMaxChars: z.number().default(1500),
 });
@@ -57,6 +58,7 @@ function normalizeConfig(config) {
     searchScope: raw.searchScope === 'folder' ? 'folder' : 'vault',
     autoCapture: ['local', 'model'].includes(raw.autoCapture) ? raw.autoCapture : 'off',
     autoRecall: raw.autoRecall !== false,
+    recallScope: raw.recallScope === 'vault' ? 'vault' : 'folder',
     indexLimit: Number.isInteger(raw.indexLimit) ? Math.max(1, Math.min(3, raw.indexLimit)) : 3,
     indexMaxChars: Number.isInteger(raw.indexMaxChars) ? Math.max(500, Math.min(1500, raw.indexMaxChars)) : 1500,
   };
@@ -170,7 +172,8 @@ function registerTools(ctx, cfg, observe, capture) {
     vaultPath: { type: 'string', description: '已存在的 Obsidian 库绝对路径。' },
     knowledgeFolder: { type: 'string', description: '库内相对写入目录。' },
     autoCapture: { type: 'string', enum: ['off', 'local', 'model'], description: '默认 off。local 本地筛选，model 会将候选句交给当前模型单独筛选并可能额外计费。仅在用户明确选择后开启。' },
-    autoRecall: { type: 'boolean', description: '新提问自动带入知识目录内相关节选，默认开启。' },
+    autoRecall: { type: 'boolean', description: '新提问自动带入相关节选，默认开启；召回范围由 recallScope 决定。' },
+    recallScope: { type: 'string', enum: ['folder', 'vault'], description: '自动召回范围：folder 默认只读知识目录，vault 从整个库召回。写入仍限知识目录。' },
     searchScope: { type: 'string', enum: ['vault', 'folder'], description: '搜索整个库或仅知识目录。' },
   }, args => {
     const change = {};
@@ -181,6 +184,10 @@ function registerTools(ctx, cfg, observe, capture) {
     if (args.autoRecall !== undefined) {
       if (typeof args.autoRecall !== 'boolean') throw new Error('autoRecall 必须为布尔值');
       change.autoRecall = args.autoRecall;
+    }
+    if (args.recallScope !== undefined) {
+      if (!['folder', 'vault'].includes(args.recallScope)) throw new Error('recallScope 应为 folder 或 vault。');
+      change.recallScope = args.recallScope;
     }
     if (args.vaultPath !== undefined) {
       if (!path.isAbsolute(args.vaultPath) || !isDirectory(args.vaultPath)) throw new Error('vaultPath 必须是已存在的目录绝对路径。');
@@ -207,13 +214,16 @@ function registerTools(ctx, cfg, observe, capture) {
     isConcurrencySafe: () => true,
     async execute(_args, exec) {
       const listing = listVaultNotes({ ...cfg, scope: 'folder' });
+      const recallListing = listVaultNotes({ ...cfg, scope: cfg.recallScope === 'vault' ? 'vault' : 'folder' });
       const current = currentProject(ctx, exec?.agent?.session);
       const key = projectKey(current);
       const count = key ? listing.notes.filter(note => projectKey(note.project) === key).length : 0;
       const ids = listing.notes.map(note => note.id).filter(Boolean);
       return [
         '自动沉淀：' + capture.status(exec?.agent?.session),
-        '自动召回：' + (cfg.autoRecall ? '已开启，含跨窗口变更提醒，仅知识目录，最多 ' + Math.min(cfg.indexLimit, 3) + ' 条' : '已关闭'),
+        '自动召回：' + (cfg.autoRecall ? '已开启，含跨窗口变更提醒，范围：'
+          + (cfg.recallScope === 'vault' ? '整个 vault' : '知识目录')
+          + '（' + recallListing.notes.length + ' 篇候选），最多 ' + Math.min(cfg.indexLimit, 3) + ' 条' : '已关闭'),
         'Vault：' + cfg.vaultPath + (listing.exists ? '（已找到）' : '（未找到，请用 obsidian_kb_configure 设置 vaultPath）'),
         '写入目录：' + cfg.knowledgeFolder + '，搜索范围：' + cfg.searchScope,
         '知识目录内可读取 ' + listing.notes.length + ' 篇，重复编号数：' + (ids.length - new Set(ids).size),

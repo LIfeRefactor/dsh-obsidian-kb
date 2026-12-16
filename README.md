@@ -51,8 +51,8 @@
 
 - 所有笔记仍放在一个知识目录里。插件按标题、别名、标签和正文开头推断用途，分为个人偏好、规则与决策、排障经验、操作流程、概念与资料。不必选分类、整理目录或补标签，判断结果也不会写回文件。
 - 项目是单独的范围。自动召回只取当前 Git 项目和未绑定项目的通用笔记。找不到 Git 根时只取通用笔记。项目关联取自 project，不要求每个项目各建一个文件夹。
-- 每次有新提问时做本地关键词匹配，最多 3 条、合计 1500 字符，优先标题与别名、当前项目和匹配用途。不是向量检索，换一种说法可能漏掉。没有可靠命中时不填充最近笔记。
-- 只从 knowledgeFolder 自动召回 verified 或无状态的笔记。一次跳过可在问题中写“不用知识库”或 no-recall。单篇排除可在 YAML 写 recall: false。全局关闭可让 DSH 用 obsidian_kb_configure 预览并确认保存 autoRecall=false。这些开关只影响自动召回，不清除已进入上下文的内容，也不限制显式读取。
+- 每次有新提问时做本地关键词匹配，最多 3 条、合计 1500 字符，优先标题与别名、当前项目和匹配用途。不是向量检索，换一种说法可能漏掉。没有可靠命中时不填充最近笔记。召回范围由 `recallScope` 控制：默认只读知识目录，设为 `vault` 后覆盖整个 Obsidian 库（包括整理到其他目录的参考资料），写入仍只发生在知识目录。
+- 自动召回默认只读取 knowledgeFolder 内 verified 或无状态的笔记；把 `recallScope` 设为 `vault` 后扩大到整个 vault（仍排除 candidate/archived、标记 `recall: false` 的笔记和无项目笔记在项目会话中的不匹配项）。一次跳过可在问题中写“不用知识库”或 no-recall。单篇排除可在 YAML 写 recall: false。全局关闭可让 DSH 用 obsidian_kb_configure 预览并确认保存 autoRecall=false。这些开关只影响自动召回，不清除已进入上下文的内容，也不限制显式读取。
 - 节选可能随 DSH 会话保存并发送给所用模型。请把私密内容放在知识目录之外，敏感词过滤不能保证识别所有秘密。插件不会在对话结束时自动总结或存档。
 
 ## 在 DSH 里使用 v0.6
@@ -136,6 +136,7 @@ updated: 2026-12-16T...
 | `searchScope` | `vault` | `vault` 搜索整个库；`folder` 只搜知识目录 |
 | `autoCapture` | `off` | 关闭、本地筛选 local 或当前模型筛选 model |
 | `autoRecall` | `true` | 新提问自动召回 |
+| `recallScope` | `folder` | `folder` 只从知识目录召回；`vault` 从整个 vault 召回（写入仍限知识目录） |
 | `indexLimit` | `3` | 每次最多 1–3 条 |
 | `indexMaxChars` | `1500` | 每次召回预算 500–1500 字符 |
 

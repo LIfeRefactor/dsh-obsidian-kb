@@ -86,7 +86,7 @@ function collect(cfg, task, current, tracked) {
   const currentKey = projectKey(current);
   const projects = new Map();
   const entries = new Map();
-  const { notes } = listVaultNotes({ ...cfg, scope: 'folder' });
+  const { notes } = listVaultNotes({ ...cfg, scope: cfg.recallScope === 'vault' ? 'vault' : 'folder' });
   const keys = new Set();
   const duplicates = new Set();
   for (const note of notes) {
@@ -232,7 +232,8 @@ export function registerRecall(ctx, cfg, getProject) {
   // Explicit reads and saves already delivered this revision to the caller.
   return (session, note) => {
     const task = sessions.get(session);
-    if (!task || !note?.revision || !note.path.startsWith(cfg.knowledgeFolder + '/')) return;
+    if (!task || !note?.revision) return;
+    if (cfg.recallScope !== 'vault' && !note.path.startsWith(cfg.knowledgeFolder + '/')) return;
     const key = keyOf(note);
     task.baseline.set(key, versionOf(note));
     if ((!note.status || note.status === 'verified') && note.frontmatter?.recall !== false
