@@ -1,0 +1,3 @@
+- insert:
+    - id: obsidian-kb
+      name: '@local/dsh-obsidian-kb'

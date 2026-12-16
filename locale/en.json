@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Obsidian knowledge base",
+    "description": "Uses a local Obsidian vault as a knowledge base: search and read Markdown notes, save verified knowledge as YAML-frontmatter notes, and inject a compact knowledge index into sessions. Local-only, with no network calls."
+  }
+}

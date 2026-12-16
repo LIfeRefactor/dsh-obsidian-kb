@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Obsidian 知识库",
+    "description": "把本地 Obsidian vault 当作知识库：检索/读取 Markdown 笔记，把已验证知识保存成带 YAML frontmatter 的笔记，并向会话注入精简的知识索引。纯本地，不发网络请求。"
+  }
+}
