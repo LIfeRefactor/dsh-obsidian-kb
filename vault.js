@@ -1,3 +1,5 @@
+import { revisionOf, serializedSave } from './history.js';
+import { compareCandidate } from './extract.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,7 +50,7 @@ export function expandHome(value) {
 }
 
 export function resolveVaultPath(value) {
-  const text = normalizeSpaces(value) || DEFAULT_VAULT_PATH;
+  const text = String(value ?? '').trim() || DEFAULT_VAULT_PATH;
   return path.resolve(expandHome(text));
 }
 
@@ -70,6 +72,13 @@ export function resolveInside(root, relativePath) {
   const rel = path.relative(base, target);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`path escapes the vault: ${relativePath}`);
+  }
+  let current = base;
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('path contains a symbolic link: ' + relativePath);
+    }
   }
   return target;
 }
@@ -136,9 +145,8 @@ function noteTitleFromPath(filePath) {
   return path.basename(filePath).replace(/\.md$/i, '');
 }
 
-export function readNoteFile(filePath, vaultRoot) {
-  let stat;
-  try { stat = fs.statSync(filePath); } catch { return undefined; }
+export function readNoteFile(filePath, vaultRoot, stat) {
+  try { stat ??= fs.lstatSync(filePath); } catch { return undefined; }
   if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return undefined;
   let raw;
   try { raw = fs.readFileSync(filePath, 'utf8'); } catch { return undefined; }
@@ -153,11 +161,13 @@ export function readNoteFile(filePath, vaultRoot) {
     fullPath: filePath,
     title,
     content,
+    aliases: stringList(data.aliases ?? data.alias),
     tags: stringList(data.tags ?? data.tag),
     sources: stringList(data.sources ?? data.source),
     project: typeof data.project === 'string' && data.project.trim() ? data.project.trim() : undefined,
     status: typeof data.status === 'string' && data.status.trim() ? data.status.trim() : undefined,
     createdAt,
+    revision: revisionOf(raw),
     updatedAt,
     frontmatter: data,
   };
@@ -180,68 +190,132 @@ function walkMarkdown(dir, out, depth) {
   }
 }
 
-export function listVaultNotes({ vaultPath, knowledgeFolder, scope = 'vault' }) {
+// Rebuild membership on every scan; only reuse unchanged, parsed Markdown.
+// Each scope has its own generation so a folder scan can't evict vault entries.
+const indexes = new Map();
+const MAX_INDEXES = 4;
+const MAX_INDEX_BYTES = 16 * 1024 * 1024;
+const MAX_INDEX_NOTES = 5000;
+
+export function listVaultNotes({ vaultPath, knowledgeFolder, scope = 'vault', useCache = true }) {
   const vaultRoot = resolveVaultPath(vaultPath);
   const folder = normalizeKnowledgeFolder(knowledgeFolder);
-  if (!isDirectory(vaultRoot)) {
-    return { vaultRoot, knowledgeFolder: folder, notes: [], exists: false };
-  }
-  let root = vaultRoot;
-  if (scope === 'folder') {
-    root = resolveInside(vaultRoot, folder);
-    if (!isDirectory(root)) return { vaultRoot, knowledgeFolder: folder, notes: [], exists: true };
+  const root = scope === 'folder' ? resolveInside(vaultRoot, folder) : vaultRoot;
+  const key = JSON.stringify([vaultRoot, root]);
+  const previous = useCache ? indexes.get(key) : undefined;
+  const exists = isDirectory(vaultRoot);
+  const notes = [];
+  const stats = { reused: 0, parsed: 0 };
+  if (!exists || !isDirectory(root)) {
+    indexes.delete(key);
+    return { vaultRoot, knowledgeFolder: folder, scope, notes, exists, stats };
   }
   const files = [];
   walkMarkdown(root, files, 0);
-  const notes = [];
+  const next = new Map();
+  let bytes = 0;
   for (const filePath of files) {
-    const note = readNoteFile(filePath, vaultRoot);
-    if (note) notes.push(note);
+    let stat;
+    try { stat = fs.lstatSync(filePath); } catch { continue; }
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) continue;
+    const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('/');
+    const cached = previous?.get(filePath);
+    const hit = cached?.stamp === stamp;
+    const note = hit ? cached.note : readNoteFile(filePath, vaultRoot, stat);
+    if (!note) continue;
+    notes.push(note);
+    stats[hit ? 'reused' : 'parsed']++;
+    if (useCache && next.size < MAX_INDEX_NOTES && bytes + stat.size <= MAX_INDEX_BYTES) {
+      next.set(filePath, { stamp, note });
+      bytes += stat.size;
+    }
   }
-  return { vaultRoot, knowledgeFolder: folder, notes, exists: true };
+  if (useCache) {
+    indexes.delete(key);
+    indexes.set(key, next);
+    if (indexes.size > MAX_INDEXES) indexes.delete(indexes.keys().next().value);
+  }
+  return { vaultRoot, knowledgeFolder: folder, scope, notes, exists, stats };
 }
 
+const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+const searchFields = new WeakMap();
+
 export function tokenize(query) {
-  const text = lower(query);
-  if (!text) return [];
-  return [...new Set(text.split(/[^\p{L}\p{N}_-]+/u).filter(Boolean))];
+  const tokens = new Set();
+  for (const part of lower(query).match(/[\p{Script=Han}]+|[\p{L}\p{N}_-]+/gu) ?? []) {
+    if (/\p{Script=Han}/u.test(part)) {
+      let lastSingle = '';
+      for (const { segment, isWordLike } of segmenter.segment(part)) {
+        // ICU often splits technical vocabulary (灰度, 回滚) into single characters.
+        if (isWordLike && segment.length >= 2) tokens.add(segment);
+        const single = isWordLike && segment.length === 1;
+        if (single && lastSingle) tokens.add(lastSingle + segment);
+        lastSingle = single ? segment : '';
+        if (tokens.size >= 32) break;
+      }
+    } else if (part.length > 1) {
+      tokens.add(part);
+    }
+    if (tokens.size >= 32) break;
+  }
+  return [...tokens].slice(0, 32);
+}
+
+function prepareQuery(query) {
+  const phrase = lower(query);
+  // Split mixed identifiers such as OAuth登录 while preserving exact matches.
+  const tokens = tokenize(phrase.replace(/(\P{Script=Han})(?=\p{Script=Han})/gu, '$1 '));
+  return { phrase, tokens };
+}
+
+function fieldsFor(note) {
+  let fields = searchFields.get(note);
+  if (!fields) {
+    fields = [
+      [lower(note.title), 12],
+      ...(note.aliases ?? []).map(alias => [lower(alias), 10]),
+      [lower(note.tags.join(' ')), 8],
+      [lower(note.content), 4],
+      [lower(note.project), 2],
+      [lower(note.path), 1],
+    ];
+    searchFields.set(note, fields);
+  }
+  return fields;
+}
+
+function rank(note, { phrase, tokens }) {
+  if (!phrase) return 0;
+  const fields = fieldsFor(note);
+  let score = 0;
+  for (const [text, weight] of fields) {
+    if (!text.includes(phrase)) continue;
+    const exactTitle = weight >= 10 && text === phrase;
+    score = Math.max(score, (exactTitle ? 100 : 40) + weight * 2);
+  }
+  let matched = 0;
+  for (const token of tokens) {
+    const hit = fields.find(([text]) => text.includes(token));
+    if (hit) {
+      matched++;
+      score += hit[1] / tokens.length;
+    }
+  }
+  if (tokens.length) score += 24 * matched / tokens.length;
+  return score;
 }
 
 export function scoreNote(note, query) {
-  const q = lower(query);
-  if (!q) return 0;
-  const tokens = tokenize(query);
-  const title = lower(note.title);
-  const content = lower(note.content);
-  const tags = lower(note.tags.join(' '));
-  const project = lower(note.project || '');
-  const relativePath = lower(note.path);
-  let score = 0;
-  if (title.includes(q)) score += 24;
-  if (tags.includes(q)) score += 16;
-  if (content.includes(q)) score += 10;
-  if (project.includes(q)) score += 6;
-  if (relativePath.includes(q)) score += 4;
-  let matched = 0;
-  for (const token of tokens) {
-    if (token.length < 2 && token !== q) continue;
-    let hit = false;
-    if (title.includes(token)) { score += 8; hit = true; }
-    if (tags.includes(token)) { score += 6; hit = true; }
-    if (content.includes(token)) { score += 3; hit = true; }
-    if (project.includes(token)) { score += 2; hit = true; }
-    if (relativePath.includes(token)) { score += 1; hit = true; }
-    if (hit) matched += 1;
-  }
-  if (tokens.length > 0 && matched === tokens.length) score += 5;
-  return score;
+  return rank(note, prepareQuery(query));
 }
 
 export function snippetForNote(note, query) {
   const content = normalizeSpaces(note.content);
   if (!content) return '（无正文）';
   const haystack = content.toLowerCase();
-  const candidates = [lower(query), ...tokenize(query)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const { phrase, tokens } = prepareQuery(query);
+  const candidates = [phrase, ...tokens].filter(Boolean).sort((a, b) => b.length - a.length);
   let index = -1;
   for (const candidate of candidates) {
     const found = haystack.indexOf(candidate);
@@ -328,8 +402,9 @@ export function searchVaultNotes({ vaultPath, knowledgeFolder, scope = 'vault', 
   if (!trimmed) {
     matches = [...notes].sort(compareUpdatedDesc);
   } else {
+    const prepared = prepareQuery(trimmed);
     matches = notes
-      .map(note => ({ note, score: scoreNote(note, trimmed) }))
+      .map(note => ({ note, score: rank(note, prepared) }))
       .filter(item => item.score > 0)
       .sort((a, b) => b.score - a.score || compareUpdatedDesc(a.note, b.note))
       .map(item => item.note);
@@ -354,14 +429,19 @@ export function readVaultNote({ vaultPath, knowledgeFolder, ref }) {
   const pathLike = /[\\/]/.test(refText) || /\.md$/i.test(refText);
   if (pathLike) {
     const fullPath = resolveInside(vaultRoot, refText);
+    if (!/\.md$/i.test(fullPath)) throw new Error('ref must point to Markdown');
     const note = readNoteFile(fullPath, vaultRoot);
     if (!note) throw new Error(`note not found: ${refText}`);
     return note;
   }
   const listing = listVaultNotes({ vaultPath: vaultRoot, knowledgeFolder, scope: 'vault' });
-  const note = listing.notes.find(item => item.id === refText);
+  const candidates = listing.notes.filter(item => item.id === refText);
+  if (candidates.length > 1) throw new Error('Ambiguous kb_id: ' + refText + '; use a relative path');
+  const note = candidates[0];
   if (!note) throw new Error(`note id not found: ${refText}`);
-  return note;
+  const fresh = readNoteFile(note.fullPath, vaultRoot);
+  if (fresh?.id !== refText) throw new Error('note changed during read; search again');
+  return fresh;
 }
 
 function requiredText(args, key, maxChars, allowEmpty = false) {
@@ -389,25 +469,34 @@ function optionalStringArray(args, key, maxItems, maxChars) {
   return result;
 }
 
-function writeAtomic(target, text) {
+function publishNote(target, text, existing, record) {
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
-  const temp = path.join(dir, `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-  fs.writeFileSync(temp, text, 'utf8');
+  const temp = path.join(dir, '.' + crypto.randomUUID() + '.tmp');
   try {
-    fs.renameSync(temp, target);
-  } catch (error) {
-    try {
-      fs.writeFileSync(target, text, 'utf8');
-      fs.rmSync(temp, { force: true });
-    } catch (fallbackError) {
-      try { fs.rmSync(temp, { force: true }); } catch { /* ignore */ }
-      throw fallbackError ?? error;
+    fs.writeFileSync(temp, text, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    if (existing) {
+      const bytes = fs.readFileSync(target);
+      if (revisionOf(bytes) !== existing.revision) throw new Error('conflict: note changed during update; read it again');
+      record(existing, bytes.toString('utf8'));
+      fs.renameSync(temp, target);
+    } else {
+      record();
+      // Atomic create without clobbering a file created by an external editor.
+      fs.linkSync(temp, target);
     }
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* renamed or already gone */ }
   }
 }
 
-export function saveVaultNote({ vaultPath, knowledgeFolder, args, cwd }) {
+export function saveVaultNote(options) {
+  const root = resolveVaultPath(options.vaultPath);
+  if (!isDirectory(root)) throw new Error('Obsidian vault not found: ' + root);
+  return serializedSave(root, record => saveLocked(options, record));
+}
+
+function saveLocked({ vaultPath, knowledgeFolder, args, cwd, capture }, record) {
   if (!isPlainObject(args)) throw new Error('invalid arguments: expected an object');
   const title = requiredText(args, 'title', MAX_TITLE_CHARS);
   const content = requiredText(args, 'content', MAX_CONTENT_CHARS);
@@ -430,8 +519,26 @@ export function saveVaultNote({ vaultPath, knowledgeFolder, args, cwd }) {
   const vaultRoot = resolveVaultPath(vaultPath);
   const folder = normalizeKnowledgeFolder(knowledgeFolder);
   const knowledgeDir = resolveInside(vaultRoot, folder);
-  const listing = listVaultNotes({ vaultPath: vaultRoot, knowledgeFolder: folder, scope: 'folder' });
-  const existing = idArg ? listing.notes.find(note => note.id === idArg) : undefined;
+  const listing = listVaultNotes({ vaultPath: vaultRoot, knowledgeFolder: folder, scope: 'folder', useCache: false });
+  if (capture) {
+    if (idArg || !projectProvided) throw new Error('Capture must create a scoped note');
+    const key = projectKey(projectArg);
+    let related = false;
+    for (const note of listing.notes) {
+      const sameTitle = lower(note.title) === lower(title);
+      if (projectKey(note.project) !== key) {
+        if (sameTitle) related = true;
+        continue;
+      }
+      const match = compareCandidate(content, note);
+      if (match === 'duplicate') return { skipped: 'duplicate' };
+      if (sameTitle || (match === 'related' && !capture.reviewed)) related = true;
+    }
+    if (related) return { skipped: 'related' };
+  }
+  const candidates = idArg ? listing.notes.filter(note => note.id === idArg) : [];
+  if (candidates.length > 1) throw new Error('Ambiguous kb_id: ' + idArg);
+  const existing = candidates[0];
   if (idArg && !existing) throw new Error(`note id not found: ${idArg}`);
   if (existing) {
     const duplicate = listing.notes.find(note => note.id !== existing.id && lower(note.title) === lower(title));
@@ -442,11 +549,11 @@ export function saveVaultNote({ vaultPath, knowledgeFolder, args, cwd }) {
     if (!expectedUpdatedAt) {
       throw new Error(`expectedUpdatedAt is required to update ${existing.id}; read the note first and pass its updatedAt`);
     }
-    if (existing.updatedAt !== expectedUpdatedAt) {
-      throw new Error(`conflict: note ${existing.id} changed since it was read (current updatedAt: ${existing.updatedAt}); read it again before updating`);
+    if (existing.updatedAt !== expectedUpdatedAt || existing.revision !== args.expectedRevision) {
+      throw new Error(`conflict: note ${existing.id} changed or expectedRevision is missing/stale (current updatedAt: ${existing.updatedAt}); read it again before updating`);
     }
   } else {
-    if (expectedUpdatedAt) throw new Error('expectedUpdatedAt can only be used with an existing id');
+    if (expectedUpdatedAt || args.expectedRevision) throw new Error('expectedUpdatedAt can only be used with an existing id');
     const duplicate = listing.notes.find(note => lower(note.title) === lower(title));
     if (duplicate) {
       const ref = duplicate.id || duplicate.path;
@@ -495,9 +602,12 @@ export function saveVaultNote({ vaultPath, knowledgeFolder, args, cwd }) {
       fullPath = second;
     }
   }
-  writeAtomic(fullPath, stringifyNote(data, content));
+  const text = stringifyNote(data, content);
+  publishNote(fullPath, text, existing, record);
+  for (const index of indexes.values()) index.delete(fullPath);
   return {
     created: !existing,
+    revision: revisionOf(text),
     id,
     title,
     path: path.relative(vaultRoot, fullPath).split(path.sep).join('/'),

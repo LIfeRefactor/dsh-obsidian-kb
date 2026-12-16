@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-obsidian-kb",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "private": true,
-  "description": "Obsidian vault knowledge base for DeepSeek Harness: Markdown notes with YAML frontmatter, full-text search, safe updates, and a prompt knowledge index.",
+  "description": "Obsidian vault knowledge base for DeepSeek Harness: Markdown notes with YAML frontmatter, full-text search, safe updates, and project-aware recall, cross-session updates local version history and optional turn-based capture.",
   "type": "module",
   "engines": {
     "dsh": "^0.3.0-rc.2"
@@ -16,6 +16,11 @@
   },
   "files": [
     "index.js",
+    "host.js",
+    "capture.js",
+    "extract.js",
+    "history.js",
+    "recall.js",
     "vault.js",
     "cordis.patch.yml",
     "locale/*.json",

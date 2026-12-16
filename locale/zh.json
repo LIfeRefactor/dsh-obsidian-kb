@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Obsidian 知识库",
-    "description": "把本地 Obsidian vault 当作知识库：检索/读取 Markdown 笔记，把已验证知识保存成带 YAML frontmatter 的笔记，并向会话注入精简的知识索引。纯本地，不发网络请求。"
+    "description": "把本地 Obsidian vault 当作知识库：对话设置目录，按当前项目检索、分页阅读 Markdown 笔记，把已验证知识保存成带 YAML frontmatter 的笔记，自动按当前问题和项目带入相关笔记片段，跨窗口提醒相关变更，保留历史版本。可选本地或当前模型筛选长期知识，默认关闭。"
   }
 }
